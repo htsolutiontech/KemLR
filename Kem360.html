@@ -337,6 +337,60 @@ function initialize() {
   };
 }
 
+function initializeSoftwarePanorama() {
+  const context = canvas.getContext('2d', {alpha:false});
+  if (!context) throw Error('Canvas unavailable');
+  const texture = document.createElement('canvas');
+  texture.width = image.naturalWidth;
+  texture.height = image.naturalHeight;
+  const source = texture.getContext('2d', {alpha:false});
+  source.drawImage(image, 0, 0);
+  const pixels = source.getImageData(0, 0, texture.width, texture.height).data;
+  const longitudePeriod = 2 * Math.PI;
+  let raster;
+  let lastDraw = -Infinity;
+
+  return () => {
+    // Cap the software rendering cost on larger screens.
+    const scale = Math.min(1, 680 / Math.max(canvas.clientWidth, canvas.clientHeight));
+    const width = Math.max(1, Math.round(canvas.clientWidth * scale));
+    const height = Math.max(1, Math.round(canvas.clientHeight * scale));
+    if (!raster || canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      raster = context.createImageData(width, height);
+    } else if ((autoplay || transition) && performance.now() - lastDraw < 32) {
+      return;
+    }
+    const aspect = width / height;
+    const depth = clamp(aspect * .69, 1.23, 1.45) / Math.tan(radians(fov / 2));
+    const cos = Math.cos(pitch);
+    const sin = Math.sin(pitch);
+    const output = raster.data;
+    let offset = 0;
+    for (let row = 0; row < height; row++) {
+      const y = 1 - (row + .5) * 2 / height;
+      const rayY = y * cos + depth * sin;
+      const rayZ = depth * cos - y * sin;
+      const yzLengthSquared = y * y + depth * depth;
+      for (let column = 0; column < width; column++) {
+        const x = ((column + .5) * 2 / width - 1) * aspect;
+        const longitude = .5 + (Math.atan2(x, rayZ) + yaw) / longitudePeriod;
+        const latitude = Math.asin(clamp(rayY / Math.sqrt(x * x + yzLengthSquared), -1, 1));
+        const u = Math.floor((longitude - Math.floor(longitude)) * texture.width);
+        const v = Math.min(texture.height - 1, Math.floor((.5 - latitude / Math.PI) * texture.height));
+        const sample = (v * texture.width + u) * 4;
+        output[offset++] = pixels[sample];
+        output[offset++] = pixels[sample + 1];
+        output[offset++] = pixels[sample + 2];
+        output[offset++] = 255;
+      }
+    }
+    context.putImageData(raster, 0, 0);
+    lastDraw = performance.now();
+  };
+}
+
 let draw;
 function refresh() {
   dirty = true;
@@ -504,8 +558,7 @@ new ResizeObserver(() => {
 resizeOverview();
 image.onload = () => {
   try {
-    if (!gl) throw Error('WebGL unavailable');
-    draw = initialize();
+    draw = gl ? initialize() : initializeSoftwarePanorama();
     loaded = true;
     notice.hidden = true;
     refresh();
